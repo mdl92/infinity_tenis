@@ -1461,15 +1461,17 @@ button.bk-match:focus-visible { outline: 2px solid var(--violet); outline-offset
 }
 
 /* ---------- Easter egg: peloteo (se abre tocando el logo del pie) ----------
-   Ordenador: el marcador, solo texto, a la derecha de la pista. Móvil: encima. */
-.modal-game { width: min(620px, calc(100vw - 32px)); }
+   Ordenador: a la derecha de la pista, el ranking arriba y el marcador abajo (solo texto).
+   Móvil: marcador encima de la pista y ranking debajo. */
+.modal-game { width: min(640px, calc(100vw - 32px)); }
 .tg-loading { margin: 2rem 0; text-align: center; color: var(--navy-2); }
 
-.tg { display: flex; gap: 1.6rem; align-items: flex-end; user-select: none; -webkit-user-select: none; }
-.tg-canvas { flex: none; display: block; width: min(340px, calc((100dvh - 190px) * 340 / 560)); height: auto; aspect-ratio: 340 / 560;
+.tg { display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-areas: "canvas rank" "canvas score"; column-gap: 1.6rem; row-gap: 1.2rem; user-select: none; -webkit-user-select: none; }
+.tg-canvas { grid-area: canvas; display: block; width: min(340px, calc((100dvh - 190px) * 340 / 560)); height: auto; aspect-ratio: 340 / 560;
   border-radius: 12px; box-shadow: 0 6px 24px rgba(32, 43, 104, .25); cursor: crosshair; touch-action: none; }
 
-.tg-score { display: flex; flex-direction: column; gap: 1rem; min-width: 0; padding-bottom: .3rem; }
+.tg-score { grid-area: score; display: flex; flex-direction: column; gap: 1rem; min-width: 0; padding-bottom: .3rem; }
 .tg-score p { margin: 0; }
 .tg-count { color: var(--navy-2); font-size: 1rem; }
 .tg-count b { display: block; font-size: 5.5rem; font-weight: 900; line-height: .85; letter-spacing: -.06em; color: var(--navy); font-variant-numeric: tabular-nums; }
@@ -1478,15 +1480,36 @@ button.bk-match:focus-visible { outline: 2px solid var(--violet); outline-offset
 .tg-meta span + span { color: var(--navy-2); }
 .tg-error { font-size: .8rem; line-height: 1.35; color: var(--coral); }
 .tg-hint { font-size: .78rem; line-height: 1.4; color: var(--navy-2); }
+.tg-sound { display: inline-flex; align-items: center; gap: .4rem; width: fit-content; padding: 0; border: 0; background: none;
+  font: inherit; font-size: .82rem; color: var(--navy); cursor: pointer; }
+.tg-sound svg { width: 1rem; height: 1rem; }
+.tg-sound[aria-pressed="false"] { color: var(--navy-2); }
+.tg-sound:hover { text-decoration: underline; text-underline-offset: 3px; }
+
+.tg-rank { grid-area: rank; min-height: 0; overflow-y: auto; padding-top: .2rem; }
+.tg-rank p { margin: 0; }
+.tg-rank-title { font-size: .78rem; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; color: var(--navy-2); margin-bottom: .5rem !important; }
+.tg-rank-list { list-style: none; margin: 0; padding: 0; font-size: .88rem; color: var(--navy); }
+.tg-rank-list li { display: flex; align-items: baseline; gap: .55rem; padding: .22rem 0; border-bottom: 1px solid rgba(32, 43, 104, .1); }
+.tg-rank-list li:last-child { border-bottom: 0; }
+.tg-rank-pos { width: 1.3rem; flex: none; color: var(--navy-2); font-variant-numeric: tabular-nums; }
+.tg-rank-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tg-rank-list b { font-weight: 800; font-variant-numeric: tabular-nums; }
+.tg-rank-list li.is-me { color: var(--violet); }
+.tg-rank-list li.is-me .tg-rank-name { font-weight: 700; }
+.tg-rank-note { margin-top: .5rem !important; font-size: .8rem; line-height: 1.4; color: var(--navy-2); }
 
 @media (max-width: 640px) {
   .modal-game { width: calc(100vw - 16px); }
-  .tg { flex-direction: column-reverse; align-items: center; gap: .8rem; }
-  .tg-canvas { width: min(100%, 340px, calc((100dvh - 290px) * 340 / 560)); }
+  .tg { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto auto; grid-template-areas: "score" "canvas" "rank"; row-gap: .8rem; }
+  .tg-canvas { justify-self: center; width: min(100%, 340px, calc((100dvh - 290px) * 340 / 560)); }
   .tg-score { width: 100%; flex-direction: row; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: .3rem 1rem; padding: 0; }
   .tg-count b { display: inline; font-size: 2.6rem; }
   .tg-meta { text-align: right; font-size: .85rem; }
   .tg-hint, .tg-error { width: 100%; font-size: .74rem; }
+  .tg-hint { flex: 1; width: auto; }
+  .tg-sound { font-size: .74rem; }
+  .tg-rank { overflow: visible; padding-top: .4rem; }
 }
 
 /* Organización: aviso de torneo fuera de fechas (los jugadores no lo ven) */

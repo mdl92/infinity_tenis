@@ -1,8 +1,10 @@
 // Easter egg: peloteo contra la máquina. Se abre al tocar el logo del pie de la portada.
 import { useState, useEffect, useRef, useCallback } from 'react';
-import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, serverTimestamp, setDoc } from 'firebase/firestore';
+import { Volume2, VolumeX } from 'lucide-react';
 import { db } from '../firebase';
 import { useAuth } from '../context/AuthContext.jsx';
+import { usePeople } from '../hooks/useFirestore';
 import rivalIdleSrc from '../assets/game/rival-quieto.png';
 import rivalHitSrc from '../assets/game/rival-golpe.png';
 import pandaIdleSrc from '../assets/game/panda-quieto.png';
@@ -101,6 +103,84 @@ const syncMessage = (what, e) => {
     ? `Firebase no deja ${what} tu récord (revisa las reglas de Firestore).`
     : `No se ha podido ${what} tu récord.`;
 };
+
+// ─── Ranking ──────────────────────────────────────────────────────────────────
+// Se leen todos los récords (son pocos: uno por persona que ha jugado) y se ordenan aquí.
+// A igualdad de toques, va delante quien lo consiguió antes.
+const RANKING_SIZE = 10;
+const millis = (t) => (typeof t?.toMillis === 'function' ? t.toMillis() : typeof t === 'number' ? t : Date.parse(t) || 0);
+async function loadRanking() {
+  const snap = await getDocs(collection(db, 'peloteo'));
+  const rows = [];
+  snap.forEach((d) => {
+    const best = Number(d.data().best) || 0;
+    if (best > 0) rows.push({ uid: d.id, best, at: millis(d.data().updatedAt) });
+  });
+  return rows.sort((a, b) => b.best - a.best || a.at - b.at);
+}
+
+// ─── Sonido y vibración ───────────────────────────────────────────────────────
+// Sonidos sintetizados con Web Audio (sin archivos). Vienen apagados; la preferencia se recuerda en este navegador.
+const SOUND_KEY = 'peloteo-sonido';
+const readSoundPref = () => { try { return localStorage.getItem(SOUND_KEY) === '1'; } catch { return false; } };
+const saveSoundPref = (on) => { try { localStorage.setItem(SOUND_KEY, on ? '1' : '0'); } catch { /* sin almacenamiento */ } };
+
+let audioCtx = null;
+let noiseBuf = null;
+// Hay que crearlo (o reanudarlo) dentro de un clic o toque: si no, el navegador lo deja mudo
+function getAudio() {
+  if (!audioCtx) {
+    const AC = typeof window !== 'undefined' && (window.AudioContext || window.webkitAudioContext);
+    if (!AC) return null;
+    audioCtx = new AC();
+    noiseBuf = audioCtx.createBuffer(1, Math.floor(audioCtx.sampleRate * 0.05), audioCtx.sampleRate);
+    const data = noiseBuf.getChannelData(0);
+    for (let i = 0; i < data.length; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / data.length);
+  }
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+  return audioCtx;
+}
+
+// Un tono que cae de `from` a `to` Hz en `dur` segundos
+function tone(ac, { from, to = from, dur, vol, type = 'sine', at = 0 }) {
+  const t = ac.currentTime + at;
+  const osc = ac.createOscillator();
+  const g = ac.createGain();
+  osc.type = type;
+  osc.frequency.setValueAtTime(from, t);
+  osc.frequency.exponentialRampToValueAtTime(to, t + dur);
+  g.gain.setValueAtTime(vol, t);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  osc.connect(g).connect(ac.destination);
+  osc.start(t);
+  osc.stop(t + dur + 0.02);
+}
+
+// El «toc» de las cuerdas: un golpe de ruido muy corto y filtrado
+function thock(ac, freq, vol) {
+  const src = ac.createBufferSource();
+  src.buffer = noiseBuf;
+  const f = ac.createBiquadFilter();
+  f.type = 'bandpass'; f.frequency.value = freq; f.Q.value = 1.4;
+  const g = ac.createGain();
+  g.gain.value = vol;
+  src.connect(f).connect(g).connect(ac.destination);
+  src.start();
+}
+
+const SOUNDS = {
+  hit: (ac) => { thock(ac, 1900, 0.9); tone(ac, { from: 520, to: 260, dur: 0.07, vol: 0.18 }); },
+  rivalHit: (ac) => { thock(ac, 1500, 0.5); tone(ac, { from: 440, to: 220, dur: 0.07, vol: 0.1 }); },
+  bounce: (ac) => tone(ac, { from: 190, to: 90, dur: 0.06, vol: 0.16 }),
+  miss: (ac) => tone(ac, { from: 330, to: 120, dur: 0.4, vol: 0.12, type: 'triangle' }),
+  record: (ac) => {
+    tone(ac, { from: 660, dur: 0.12, vol: 0.1, type: 'triangle' });
+    tone(ac, { from: 880, dur: 0.22, vol: 0.1, type: 'triangle', at: 0.12 });
+  },
+  tick: (ac) => tone(ac, { from: 520, dur: 0.08, vol: 0.08, type: 'triangle' }),
+  go: (ac) => tone(ac, { from: 880, dur: 0.14, vol: 0.09, type: 'triangle' }),
+};
+const VIBRATIONS = { hit: 12, miss: [40, 50, 90], record: [30, 40, 30, 40, 60] };
 
 // ─── Dibuja tenista ───────────────────────────────────────────────────────────
 function drawPlayer(ctx, x, y, shirt, shorts, facingDown, swing) {
@@ -386,6 +466,40 @@ function safeVx(fromX, distY, absVy, rawVx) {
 export default function TennisGame() {
   const { user } = useAuth();
   const uid = user?.uid ?? null;
+  const people = usePeople();
+
+  // Sonido y vibración (apagados por defecto). El bucle llama a fx() con lo que pasa en la pista.
+  const [soundOn, setSoundOn] = useState(readSoundPref);
+  const soundRef = useRef(soundOn);
+  soundRef.current = soundOn;
+  const fx = useCallback((name) => {
+    if (!soundRef.current) return;
+    const ac = getAudio();
+    if (ac) SOUNDS[name]?.(ac);
+    if (VIBRATIONS[name]) navigator.vibrate?.(VIBRATIONS[name]);
+  }, []);
+  const toggleSound = () => {
+    const on = !soundOn;
+    if (on) getAudio(); // se activa aquí, dentro del clic
+    setSoundOn(on);
+    saveSoundPref(on);
+  };
+
+  // Ranking: se vuelve a pedir cada vez que se guarda un récord nuevo
+  const [ranking, setRanking] = useState({ rows: null, error: null });
+  const [rankingVersion, setRankingVersion] = useState(0);
+  useEffect(() => {
+    let alive = true;
+    loadRanking().then(
+      (rows) => alive && setRanking({ rows, error: null }),
+      (e) => {
+        console.warn('Peloteo: no se pudo leer el ranking', e);
+        if (alive) setRanking({ rows: [], error: e?.code === 'permission-denied' ? 'permisos' : 'red' });
+      },
+    );
+    return () => { alive = false; };
+  }, [rankingVersion]);
+
   const canvasRef = useRef(null);
   const gsRef = useRef(null);
   if (!gsRef.current) gsRef.current = mkState(uid ? 0 : guestBest);
@@ -394,7 +508,10 @@ export default function TennisGame() {
   const saveBestRef = useRef(null);
   saveBestRef.current = (best) => {
     if (!uid) { guestBest = best; return; }
-    saveUserBest(uid, best).then(() => setSyncError(null), (e) => setSyncError(syncMessage('guardar', e)));
+    saveUserBest(uid, best).then(() => {
+      setSyncError(null);
+      setRankingVersion((v) => v + 1);
+    }, (e) => setSyncError(syncMessage('guardar', e)));
   };
   const frameRef = useRef(0);
   const pointerXRef = useRef(W / 2);
@@ -405,17 +522,20 @@ export default function TennisGame() {
   const startCountdown = useCallback(() => {
     clearTimeout(cdRef.current);
     gsRef.current = { ...mkState(gsRef.current.best), phase: 'countdown', countdown: 3 };
+    fx('tick');
     const tick = () => {
       const c = gsRef.current.countdown - 1;
       if (c <= 0) {
         gsRef.current = { ...gsRef.current, phase: 'playing' };
+        fx('go');
       } else {
         gsRef.current = { ...gsRef.current, countdown: c };
+        fx('tick');
         cdRef.current = setTimeout(tick, 1000);
       }
     };
     cdRef.current = setTimeout(tick, 1000);
-  }, []);
+  }, [fx]);
 
   // Al abrir el juego (o al cambiar de sesión) se carga el récord que toca
   useEffect(() => {
@@ -470,7 +590,10 @@ export default function TennisGame() {
         let mark = s.mark && s.mark.t < 1 ? { ...s.mark, t: s.mark.t + dt / 0.45 } : s.mark;
         // ¿Ha botado en este paso?
         const bY = bouncePoint(hitY, vy);
-        if ((s.ballY - bY) * (by - bY) <= 0 && s.ballY !== bY) mark = { x: bx, y: bY, t: 0 };
+        if ((s.ballY - bY) * (by - bY) <= 0 && s.ballY !== bY) {
+          mark = { x: bx, y: bY, t: 0 };
+          fx('bounce');
+        }
         const distCourt = PLAYER_Y - AI_Y;
 
         // Golpe del jugador (abajo): cuenta si la bola cruza la raqueta en este paso
@@ -487,6 +610,7 @@ export default function TennisGame() {
           vy = -speed;
           vx = safeVx(bx, distCourt, speed, ((bx - playerX) / (PADDLE_W / 2)) * 4);
           touches++; swingP = 1; hitY = by;
+          fx('hit');
           playerSide = bx < playerX - 4 ? -1 : 1;
         }
 
@@ -500,6 +624,7 @@ export default function TennisGame() {
           vy = speed;
           vx = safeVx(bx, distCourt, speed, (Math.random() - 0.5) * speed * 0.6);
           touches++; swingAI = 1; hitY = by;
+          fx('rivalHit');
         }
 
         if (by > H) {
@@ -507,6 +632,7 @@ export default function TennisGame() {
           const newRecord = touches > s.best;
           const best = Math.max(s.best, touches);
           if (newRecord) saveBestRef.current(best);
+          fx(newRecord ? 'record' : 'miss');
           gsRef.current = { ...s, ballX: bx, ballY: by, playerX, aiX, touches, best, newRecord, mark, phase: 'gameover' };
         } else {
           gsRef.current = { ...s, ballX: bx, ballY: by, ballVX: vx, ballVY: vy, hitY, mark, aiSide, playerSide, playerX, aiX, speed, touches, swingP, swingAI };
@@ -527,7 +653,7 @@ export default function TennisGame() {
 
     raf = requestAnimationFrame(loop);
     return () => { cancelAnimationFrame(raf); clearTimeout(cdRef.current); };
-  }, []);
+  }, [fx]);
 
   const aim = useCallback((clientX) => {
     const rect = canvasRef.current.getBoundingClientRect();
@@ -535,6 +661,7 @@ export default function TennisGame() {
   }, []);
 
   const handleStart = useCallback(() => {
+    if (soundRef.current) getAudio(); // el navegador solo deja sonar tras un clic o toque
     const { phase } = gsRef.current;
     if (phase === 'idle' || phase === 'gameover') startCountdown();
   }, [startCountdown]);
@@ -568,7 +695,64 @@ export default function TennisGame() {
         </p>
         {syncError && <p className="tg-error" role="alert">{syncError}</p>}
         <p className="tg-hint">{touch ? 'Desliza el dedo para moverte. Toca la pista para empezar.' : 'Mueve el ratón para moverte. Haz clic en la pista para empezar.'}</p>
+        <button type="button" className="tg-sound" aria-pressed={soundOn} onClick={toggleSound}>
+          {soundOn ? <Volume2 aria-hidden="true" /> : <VolumeX aria-hidden="true" />}
+          {soundOn ? 'Sonido activado' : 'Sonido desactivado'}
+        </button>
       </aside>
+
+      <Ranking ranking={ranking} people={people} uid={uid} />
     </div>
+  );
+}
+
+/** Los mejores récords de quienes tienen cuenta. Quien está jugando se ve resaltado. */
+function Ranking({ ranking, people, uid }) {
+  let body;
+  if (ranking.error === 'permisos') {
+    body = <p className="tg-rank-note">El ranking aparecerá cuando se publiquen las reglas de Firestore.</p>;
+  } else if (ranking.error) {
+    body = <p className="tg-rank-note">No se ha podido cargar el ranking.</p>;
+  } else if (!ranking.rows || people.loading) {
+    body = <p className="tg-rank-note">Cargando…</p>;
+  } else {
+    // Solo personas que siguen dadas de alta; con los mismos toques, misma posición
+    const rows = [];
+    for (const r of ranking.rows) {
+      const name = people.byId[r.uid]?.name;
+      if (!name) continue;
+      const prev = rows[rows.length - 1];
+      rows.push({ ...r, name, pos: prev && prev.best === r.best ? prev.pos : rows.length + 1 });
+    }
+    const top = rows.slice(0, RANKING_SIZE);
+    const me = rows.find((r) => r.uid === uid);
+    body = (
+      <>
+        {top.length === 0 ? (
+          <p className="tg-rank-note">Aún no hay récords. El primero se queda arriba.</p>
+        ) : (
+          <ol className="tg-rank-list">
+            {top.map((r) => (
+              <li key={r.uid} className={r.uid === uid ? 'is-me' : undefined}>
+                <span className="tg-rank-pos">{r.pos}</span>
+                <span className="tg-rank-name">{r.name}</span>
+                <b>{r.best}</b>
+              </li>
+            ))}
+          </ol>
+        )}
+        {!uid && <p className="tg-rank-note">Inicia sesión para que tu récord cuente.</p>}
+        {uid && !me && top.length > 0 && <p className="tg-rank-note">Aún no estás: haz tu primer récord para entrar.</p>}
+        {me && !top.includes(me) && (
+          <p className="tg-rank-note">Tú vas {me.pos}.º con {me.best} {me.best === 1 ? 'toque' : 'toques'}.</p>
+        )}
+      </>
+    );
+  }
+  return (
+    <section className="tg-rank" aria-label="Ranking de récords">
+      <p className="tg-rank-title">Ranking</p>
+      {body}
+    </section>
   );
 }

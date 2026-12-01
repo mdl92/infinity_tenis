@@ -37,7 +37,8 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
 
-    // ---- Juego secreto (peloteo): cada persona con sesión guarda solo su propio récord, y solo para subirlo ----
+    // ---- Juego secreto (peloteo): cada persona con sesión guarda solo su propio récord, y solo para subirlo.
+    //      Los récords son públicos para leer (ranking del juego) ----
     match /peloteo/{uid} {
       function validBest() {
         let d = request.resource.data;
@@ -45,7 +46,7 @@ service cloud.firestore {
           && d.best is int && d.best >= 0 && d.best < 100000
           && d.updatedAt == request.time;
       }
-      allow read: if signedIn() && request.auth.uid == uid;
+      allow read: if true;
       allow create: if signedIn() && request.auth.uid == uid && validBest();
       allow update: if signedIn() && request.auth.uid == uid && validBest()
         && request.resource.data.best > resource.data.best;
